@@ -69,13 +69,40 @@ public class GoCodeGenerator
         return "int";
     }
 
-    public string Generate(ProgramNode program)
+    public string Generate(ProgramNode program, string? entryPoint = null)
     {
-        // 1a passada: registra assinaturas das funções para resolver argumentos nomeados
         foreach (var fn in program.Functions)
         {
-            _funcParams[fn.Name] = fn.Params.Select(p => p.Name).ToList();
+            if (!_funcParams.TryAdd(fn.Name, fn.Params.Select(p => p.Name).ToList()))
+                throw new CodeGenException($"Função duplicada ou sobrecarga não suportada: '{fn.Name}'.");
             _funcReturnTypes[fn.Name] = fn.ReturnType;
+            if (fn.Name is "main" or "init")
+                throw new CodeGenException($"Nome de função reservado na geração Go: '{fn.Name}'.");
+        }
+
+        FuncDeclNode? entry = null;
+        bool entryTakesArgs = false;
+        bool entryReturnsInt = false;
+
+        if (program.Statements.Count > 0)
+        {
+            if (entryPoint is not null || _funcParams.ContainsKey("Main"))
+                throw new CodeGenException("Não combine comandos de nível superior com um método de entrada explícito.");
+        }
+        else
+        {
+            string entryName = entryPoint ?? "Main";
+            entry = program.Functions.FirstOrDefault(fn => fn.Name == entryName);
+            if (entry is null)
+                throw new CodeGenException($"Método de entrada '{entryName}' não encontrado. Use --entry NOME para selecioná-lo.");
+
+            entryTakesArgs = entry.Name == "Main" && entry.Params.Count == 1 &&
+                entry.Params[0].ParamType == "string" && entry.Params[0].IsArray;
+            entryReturnsInt = entry.Name == "Main" && entry.ReturnType == "int";
+
+            if ((entry.Params.Count != 0 && !entryTakesArgs) ||
+                (entry.ReturnType != "void" && !entryReturnsInt))
+                throw new CodeGenException($"Assinatura de entrada não suportada: '{entryName}'.");
         }
 
         var bodyChunks = new List<string>();
@@ -92,9 +119,18 @@ public class GoCodeGenerator
             PopScope();
             bodyChunks.Add(string.Join("\n", mainLines));
         }
+        else if (entry is not null)
+        {
+            string args = entryTakesArgs ? "os.Args[1:]" : "";
+            string call = $"{entry.Name}({args})";
+            if (entryReturnsInt)
+                call = $"os.Exit({call})";
+            bodyChunks.Add($"func main() {{\n\t{call}\n}}");
+        }
 
         var imports = new SortedSet<string>();
         if (_needsFmt) imports.Add("fmt");
+        if (entryTakesArgs || entryReturnsInt) imports.Add("os");
         if (_needsReadLine)
         {
             imports.Add("bufio");
@@ -166,29 +202,18 @@ public class GoCodeGenerator
     private string GenFunc(FuncDeclNode fn)
     {
         PushScope();
-        bool isMain = fn.Name == "Main";
-        string goName = isMain ? "main" : fn.Name;
-        string header;
-
-        if (isMain)
+        var paramsStr = new List<string>();
+        foreach (var p in fn.Params)
         {
-            header = "func main() {";
+            string goType = TypeMap.GetValueOrDefault(p.ParamType, p.ParamType);
+            if (p.IsArray) goType = "[]" + goType;
+            paramsStr.Add($"{p.Name} {goType}");
+            DeclareVar(p.Name, p.ParamType);
         }
-        else
-        {
-            var paramsStr = new List<string>();
-            foreach (var p in fn.Params)
-            {
-                string goType = TypeMap.GetValueOrDefault(p.ParamType, p.ParamType);
-                if (p.IsArray) goType = "[]" + goType;
-                paramsStr.Add($"{p.Name} {goType}");
-                DeclareVar(p.Name, p.ParamType);
-            }
 
-            string retGo = TypeMap.GetValueOrDefault(fn.ReturnType, fn.ReturnType);
-            string retSuffix = string.IsNullOrEmpty(retGo) ? "" : $" {retGo}";
-            header = $"func {goName}({string.Join(", ", paramsStr)}){retSuffix} {{";
-        }
+        string retGo = TypeMap.GetValueOrDefault(fn.ReturnType, fn.ReturnType);
+        string retSuffix = string.IsNullOrEmpty(retGo) ? "" : $" {retGo}";
+        string header = $"func {fn.Name}({string.Join(", ", paramsStr)}){retSuffix} {{";
 
         var lines = new List<string> { header };
         foreach (var stmt in fn.Body.Statements)

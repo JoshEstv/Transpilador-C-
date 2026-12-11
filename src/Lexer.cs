@@ -7,6 +7,7 @@ public class Lexer
     private static readonly Dictionary<string, TokenType> Keywords = new()
     {
         ["using"] = TokenType.Using,
+        ["namespace"] = TokenType.Namespace,
         ["class"] = TokenType.Class,
         ["public"] = TokenType.Public,
         ["private"] = TokenType.Private,

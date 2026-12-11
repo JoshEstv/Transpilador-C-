@@ -63,12 +63,36 @@ public class Parser
         while (Check(TokenType.Using))
             ParseUsing();
 
+        bool hasNamespace = Match(TokenType.Namespace) is not null;
+        bool namespaceBlock = false;
+        if (hasNamespace)
+        {
+            Expect(TokenType.Ident, "Esperado nome do namespace");
+            while (Match(TokenType.Dot) is not null)
+                Expect(TokenType.Ident, "Esperado identificador após '.'");
+
+            if (Match(TokenType.Semi) is null)
+            {
+                Expect(TokenType.LBrace, "Esperado ';' ou '{' após namespace");
+                namespaceBlock = true;
+            }
+
+            while (Check(TokenType.Using))
+                ParseUsing();
+        }
+
         var functions = new List<FuncDeclNode>();
         var statements = new List<AstNode>();
 
         if (IsClassStart())
         {
             functions = ParseClass();
+        }
+        else if (hasNamespace)
+        {
+            throw new SyntaxException(
+                $"Esperada classe no namespace na linha {Current.Line}, coluna {Current.Column}"
+            );
         }
         else
         {
@@ -80,6 +104,9 @@ public class Parser
                     statements.Add(ParseStatement());
             }
         }
+
+        if (namespaceBlock)
+            Expect(TokenType.RBrace, "Esperado '}' para fechar namespace");
 
         Expect(TokenType.Eof, "Esperado fim do arquivo");
         return new ProgramNode(functions, statements);
@@ -97,14 +124,14 @@ public class Parser
     private bool IsClassStart()
     {
         int offset = 0;
-        while (Peek(offset).Type is TokenType.Public or TokenType.Private)
+        while (ModifierTokens.Contains(Peek(offset).Type))
             offset++;
         return Peek(offset).Type == TokenType.Class;
     }
 
     private List<FuncDeclNode> ParseClass()
     {
-        while (Match(TokenType.Public, TokenType.Private) is not null) { }
+        while (Match(TokenType.Public, TokenType.Private, TokenType.Static) is not null) { }
 
         Expect(TokenType.Class);
         Expect(TokenType.Ident, "Esperado nome da classe");

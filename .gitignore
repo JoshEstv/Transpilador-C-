@@ -1,0 +1,14 @@
+bin/
+obj/
+saida/
+publicado/
+
+.vs/
+.vscode/
+.idea/
+
+*.user
+*.suo
+*.exe
+*.dll
+*.pdb

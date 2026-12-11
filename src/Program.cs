@@ -9,6 +9,7 @@ public static class Program
         string? inputPath = null;
         string? outputPath = null;
         bool showTokens = false;
+        string? entryPoint = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -17,6 +18,12 @@ public static class Program
                 case "-o" or "--output" when i + 1 < args.Length:
                     outputPath = args[++i];
                     break;
+                case "--entry" when i + 1 < args.Length && !args[i + 1].StartsWith('-'):
+                    entryPoint = args[++i];
+                    break;
+                case "--entry" or "-o" or "--output":
+                    Console.Error.WriteLine($"Erro: valor ausente para {args[i]}.");
+                    return 1;
                 case "--tokens":
                     showTokens = true;
                     break;
@@ -29,7 +36,7 @@ public static class Program
 
         if (string.IsNullOrEmpty(inputPath))
         {
-            Console.Error.WriteLine("Uso: dotnet run -- <arquivo.cs> [-o <saida.go>] [--tokens]");
+            Console.Error.WriteLine("Uso: dotnet run -- <arquivo.cs> [-o <saida.go>] [--tokens] [--entry <metodo>]");
             return 1;
         }
 
@@ -58,7 +65,7 @@ public static class Program
             var ast = parser.Parse();
 
             var generator = new GoCodeGenerator();
-            string goCode = generator.Generate(ast);
+            string goCode = generator.Generate(ast, entryPoint);
 
             if (!string.IsNullOrEmpty(outputPath))
             {

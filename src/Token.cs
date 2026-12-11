@@ -3,7 +3,7 @@ namespace TranspiladorCsGo;
 public enum TokenType
 {
     // Palavras reservadas
-    Using, Class, Public, Private, Static,
+    Using, Namespace, Class, Public, Private, Static,
     Void, Int, Double, Float, String, Bool, Var,
     True, False, If, Else, While, For, Return,
 
