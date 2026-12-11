@@ -6,7 +6,7 @@ public class GoCodeGenerator
     {
         ["int"] = "int",
         ["double"] = "float64",
-        ["float"] = "float64",
+        ["float"] = "float32",
         ["string"] = "string",
         ["bool"] = "bool",
         ["void"] = "",
@@ -14,12 +14,17 @@ public class GoCodeGenerator
 
     private readonly Dictionary<string, List<string>> _funcParams = new();
     private readonly Dictionary<string, string> _funcReturnTypes = new();
+    private readonly Dictionary<string, List<string>> _funcParamTypes = new();
+    private string _currentReturnType = "void";
     private readonly List<Dictionary<string, string>> _scopes = [new()];
 
     private bool _needsFmt;
     private bool _needsReadLine;
     private bool _needsParseInt;
     private bool _needsParseFloat;
+    private bool _needsParseDouble;
+    private bool _needsBoolString;
+    private bool _needsMath;
 
     private void PushScope() => _scopes.Add(new Dictionary<string, string>());
     private void PopScope() => _scopes.RemoveAt(_scopes.Count - 1);
@@ -45,7 +50,9 @@ public class GoCodeGenerator
             {
                 "Console.ReadLine" => "string",
                 "int.Parse" => "int",
-                "double.Parse" or "float.Parse" => "float",
+                "double.Parse" => "double",
+                "float.Parse" => "float",
+                "Console.Write" or "Console.WriteLine" => "void",
                 _ => _funcReturnTypes.GetValueOrDefault(call.Callee, "unknown")
             },
             UnaryOpNode un => un.Op == "!" ? "bool" : InferType(un.Operand),
@@ -64,9 +71,38 @@ public class GoCodeGenerator
 
         if (bin.Op == "+" && (lt == "string" || rt == "string"))
             return "string";
-        if (lt is "float" or "double" || rt is "float" or "double")
-            return "float";
+        return IsNumeric(lt) && IsNumeric(rt) ? PromoteNumeric(lt, rt) : "unknown";
+    }
+
+    private static bool IsNumeric(string type) => type is "int" or "float" or "double";
+
+    private static string PromoteNumeric(string left, string right)
+    {
+        if (left == "double" || right == "double") return "double";
+        if (left == "float" || right == "float") return "float";
         return "int";
+    }
+
+    private static string ConvertNumeric(string code, string source, string target)
+    {
+        if (source == target || !IsNumeric(source) || !IsNumeric(target)) return code;
+        if (PromoteNumeric(source, target) != target)
+            throw new CodeGenException($"Conversão implícita inválida de '{source}' para '{target}'.");
+        return $"{TypeMap[target]}({code})";
+    }
+
+    private string GenAs(AstNode expr, string target)
+        => ConvertNumeric(GenExpr(expr, true), InferType(expr), target);
+
+    private string GenAssignment(AssignStmtNode assign)
+        => $"{assign.Name} = {GenAs(assign.Expr, LookupVar(assign.Name) ?? "unknown")}";
+
+    private string GenTextValue(AstNode expr)
+    {
+        string code = GenExpr(expr, true);
+        if (InferType(expr) != "bool") return code;
+        _needsBoolString = true;
+        return $"_csBoolString({code})";
     }
 
     public string Generate(ProgramNode program, string? entryPoint = null)
@@ -76,6 +112,7 @@ public class GoCodeGenerator
             if (!_funcParams.TryAdd(fn.Name, fn.Params.Select(p => p.Name).ToList()))
                 throw new CodeGenException($"Função duplicada ou sobrecarga não suportada: '{fn.Name}'.");
             _funcReturnTypes[fn.Name] = fn.ReturnType;
+            _funcParamTypes[fn.Name] = fn.Params.Select(p => p.ParamType + (p.IsArray ? "[]" : "")).ToList();
             if (fn.Name is "main" or "init")
                 throw new CodeGenException($"Nome de função reservado na geração Go: '{fn.Name}'.");
         }
@@ -137,7 +174,8 @@ public class GoCodeGenerator
             imports.Add("os");
             imports.Add("strings");
         }
-        if (_needsParseInt || _needsParseFloat) imports.Add("strconv");
+        if (_needsParseInt || _needsParseFloat || _needsParseDouble) imports.Add("strconv");
+        if (_needsMath) imports.Add("math");
 
         var output = new List<string> { "package main", "" };
         if (imports.Count > 0)
@@ -189,9 +227,29 @@ public class GoCodeGenerator
         if (_needsParseFloat)
         {
             parts.Add(
-                "func _parseFloat(s string) float64 {\n" +
+                "func _parseFloat(s string) float32 {\n" +
+                "\tv, _ := strconv.ParseFloat(s, 32)\n" +
+                "\treturn float32(v)\n" +
+                "}"
+            );
+        }
+
+        if (_needsParseDouble)
+        {
+            parts.Add(
+                "func _parseDouble(s string) float64 {\n" +
                 "\tv, _ := strconv.ParseFloat(s, 64)\n" +
                 "\treturn v\n" +
+                "}"
+            );
+        }
+
+        if (_needsBoolString)
+        {
+            parts.Add(
+                "func _csBoolString(v bool) string {\n" +
+                "\tif v { return \"True\" }\n" +
+                "\treturn \"False\"\n" +
                 "}"
             );
         }
@@ -202,13 +260,14 @@ public class GoCodeGenerator
     private string GenFunc(FuncDeclNode fn)
     {
         PushScope();
+        _currentReturnType = fn.ReturnType;
         var paramsStr = new List<string>();
         foreach (var p in fn.Params)
         {
             string goType = TypeMap.GetValueOrDefault(p.ParamType, p.ParamType);
             if (p.IsArray) goType = "[]" + goType;
             paramsStr.Add($"{p.Name} {goType}");
-            DeclareVar(p.Name, p.ParamType);
+            DeclareVar(p.Name, p.ParamType + (p.IsArray ? "[]" : ""));
         }
 
         string retGo = TypeMap.GetValueOrDefault(fn.ReturnType, fn.ReturnType);
@@ -221,6 +280,7 @@ public class GoCodeGenerator
         lines.Add("}");
 
         PopScope();
+        _currentReturnType = "void";
         return string.Join("\n", lines);
     }
 
@@ -242,10 +302,10 @@ public class GoCodeGenerator
             }
 
             case VarDeclNode decl:
-                return pad + GenVarDecl(decl, shortDecl: false);
+                return pad + GenVarDecl(decl, shortDecl: false) + $"\n{pad}_ = {decl.Name}";
 
             case AssignStmtNode assign:
-                return $"{pad}{assign.Name} = {GenExpr(assign.Expr, topLevel: true)}";
+                return pad + GenAssignment(assign);
 
             case IncDecStmtNode incDec:
                 return $"{pad}{incDec.Name}{incDec.Op}";
@@ -266,7 +326,7 @@ public class GoCodeGenerator
                 string initStr = forStmt.Init switch
                 {
                     VarDeclNode d => GenVarDecl(d, shortDecl: true),
-                    AssignStmtNode a => $"{a.Name} = {GenExpr(a.Expr, topLevel: true)}",
+                    AssignStmtNode a => GenAssignment(a),
                     IncDecStmtNode i => $"{i.Name}{i.Op}",
                     _ => ""
                 };
@@ -277,12 +337,14 @@ public class GoCodeGenerator
 
                 string stepStr = forStmt.Step switch
                 {
-                    AssignStmtNode a => $"{a.Name} = {GenExpr(a.Expr, topLevel: true)}",
+                    AssignStmtNode a => GenAssignment(a),
                     IncDecStmtNode i => $"{i.Name}{i.Op}",
                     _ => ""
                 };
 
                 string bodyLines = GenBodyLines(forStmt.Body, indent + 1);
+                if (forStmt.Init is VarDeclNode loopVar)
+                    bodyLines = $"{pad}\t_ = {loopVar.Name}\n{bodyLines}";
                 PopScope();
                 return $"{pad}for {initStr}; {condStr}; {stepStr} {{\n{bodyLines}\n{pad}}}";
             }
@@ -290,7 +352,7 @@ public class GoCodeGenerator
             case ReturnStmtNode ret:
                 return ret.Expr is null
                     ? $"{pad}return"
-                    : $"{pad}return {GenExpr(ret.Expr, topLevel: true)}";
+                    : $"{pad}return {GenAs(ret.Expr, _currentReturnType)}";
 
             case ExprStmtNode exprStmt:
                 return $"{pad}{GenExpr(exprStmt.Expr, topLevel: true)}";
@@ -302,22 +364,24 @@ public class GoCodeGenerator
 
     private string GenVarDecl(VarDeclNode decl, bool shortDecl)
     {
-        if (decl.VarType == "var" || shortDecl)
+        string type = decl.VarType == "var" ? InferType(decl.InitExpr) : decl.VarType;
+        if (decl.VarType == "var" && (decl.InitExpr is null || type is "unknown" or "void"))
+            throw new CodeGenException($"Não foi possível inferir o tipo de '{decl.Name}'.");
+
+        string goType = TypeMap.GetValueOrDefault(type, type);
+        string? initCode = decl.InitExpr is not null ? GenAs(decl.InitExpr, type) : null;
+        DeclareVar(decl.Name, type);
+
+        if (shortDecl || decl.VarType == "var")
         {
-            string inferred = decl.InitExpr is not null ? InferType(decl.InitExpr) : decl.VarType;
-            DeclareVar(decl.Name, decl.VarType == "var" ? inferred : decl.VarType);
-            string initCode = decl.InitExpr is not null ? GenExpr(decl.InitExpr, topLevel: true) : "0";
+            if (initCode is null)
+            {
+                string zero = type switch { "string" => "\"\"", "bool" => "false", _ => "0" };
+                initCode = $"{goType}({zero})";
+            }
             return $"{decl.Name} := {initCode}";
         }
-
-        DeclareVar(decl.Name, decl.VarType);
-        string goType = TypeMap.GetValueOrDefault(decl.VarType, decl.VarType);
-        if (decl.InitExpr is not null)
-        {
-            string initCode = GenExpr(decl.InitExpr, topLevel: true);
-            return $"var {decl.Name} {goType} = {initCode}";
-        }
-        return $"var {decl.Name} {goType}";
+        return initCode is null ? $"var {decl.Name} {goType}" : $"var {decl.Name} {goType} = {initCode}";
     }
 
     private string GenBodyLines(AstNode node, int indent)
@@ -355,13 +419,25 @@ public class GoCodeGenerator
         switch (expr)
         {
             case LiteralNode lit:
-                return lit.LitType == "string" ? $"\"{lit.Value}\"" : lit.Value;
+                if (lit.LitType == "string") return $"\"{lit.Value}\"";
+                if (lit.LitType == "int")
+                {
+                    string digits = lit.Value.TrimStart('0');
+                    return $"int({(digits.Length == 0 ? "0" : digits)})";
+                }
+                if (lit.LitType is "float" or "double")
+                {
+                    string value = lit.Value.TrimStart('0');
+                    if (value.Length == 0 || value[0] is '.' or 'e' or 'E') value = "0" + value;
+                    return $"{TypeMap[lit.LitType]}({value})";
+                }
+                return lit.Value;
 
             case IdentifierNode id:
                 return id.Name;
 
             case UnaryOpNode un:
-                return $"{un.Op}{GenExpr(un.Operand, topLevel: false)}";
+                return $"({un.Op}({GenExpr(un.Operand, topLevel: true)}))";
 
             case BinaryOpNode bin:
             {
@@ -375,12 +451,24 @@ public class GoCodeGenerator
                     if (lt != "string")
                     {
                         _needsFmt = true;
-                        leftCode = $"fmt.Sprint({leftCode})";
+                        leftCode = $"fmt.Sprint({GenTextValue(bin.Left)})";
                     }
                     if (rt != "string")
                     {
                         _needsFmt = true;
-                        rightCode = $"fmt.Sprint({rightCode})";
+                        rightCode = $"fmt.Sprint({GenTextValue(bin.Right)})";
+                    }
+                }
+                else if (IsNumeric(lt) && IsNumeric(rt))
+                {
+                    string target = PromoteNumeric(lt, rt);
+                    leftCode = ConvertNumeric(leftCode, lt, target);
+                    rightCode = ConvertNumeric(rightCode, rt, target);
+                    if (bin.Op == "%" && target != "int")
+                    {
+                        _needsMath = true;
+                        string mod = $"math.Mod(float64({leftCode}), float64({rightCode}))";
+                        return target == "float" ? $"float32({mod})" : mod;
                     }
                 }
 
@@ -402,11 +490,11 @@ public class GoCodeGenerator
         {
             case "Console.WriteLine":
                 _needsFmt = true;
-                return $"fmt.Println({string.Join(", ", call.Args.Select(a => GenExpr(a.Expr, true)))})";
+                return $"fmt.Println({string.Join(", ", call.Args.Select(a => GenTextValue(a.Expr)))})";
 
             case "Console.Write":
                 _needsFmt = true;
-                return $"fmt.Print({string.Join(", ", call.Args.Select(a => GenExpr(a.Expr, true)))})";
+                return $"fmt.Print({string.Join(", ", call.Args.Select(a => GenTextValue(a.Expr)))})";
 
             case "Console.ReadLine":
                 _needsReadLine = true;
@@ -416,13 +504,19 @@ public class GoCodeGenerator
                 _needsParseInt = true;
                 return $"_parseInt({GenExpr(call.Args[0].Expr, true)})";
 
-            case "double.Parse" or "float.Parse":
+            case "float.Parse":
                 _needsParseFloat = true;
                 return $"_parseFloat({GenExpr(call.Args[0].Expr, true)})";
+
+            case "double.Parse":
+                _needsParseDouble = true;
+                return $"_parseDouble({GenExpr(call.Args[0].Expr, true)})";
         }
 
         var orderedExprs = ResolveArguments(call);
-        string argsStr = string.Join(", ", orderedExprs.Select(e => GenExpr(e, true)));
+        _funcParamTypes.TryGetValue(call.Callee, out var paramTypes);
+        string argsStr = string.Join(", ", orderedExprs.Select((e, i) =>
+            paramTypes is not null && i < paramTypes.Count ? GenAs(e, paramTypes[i]) : GenExpr(e, true)));
         return $"{call.Callee}({argsStr})";
     }
 

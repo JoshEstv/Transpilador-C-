@@ -403,7 +403,11 @@ public class Parser
         var tok = Current;
 
         if (Match(TokenType.IntLit) is not null) return new LiteralNode(tok.Value, "int");
-        if (Match(TokenType.FloatLit) is not null) return new LiteralNode(tok.Value, "float");
+        if (Match(TokenType.FloatLit) is not null)
+        {
+            string type = tok.Value.EndsWith('f') || tok.Value.EndsWith('F') ? "float" : "double";
+            return new LiteralNode(tok.Value.TrimEnd('f', 'F', 'd', 'D'), type);
+        }
         if (Match(TokenType.StringLit) is not null) return new LiteralNode(tok.Value, "string");
         if (Match(TokenType.True, TokenType.False) is not null) return new LiteralNode(tok.Value, "bool");
 

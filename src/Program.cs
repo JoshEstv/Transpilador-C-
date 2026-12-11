@@ -69,7 +69,7 @@ public static class Program
 
             if (!string.IsNullOrEmpty(outputPath))
             {
-                File.WriteAllText(outputPath, goCode, Encoding.UTF8);
+                File.WriteAllText(outputPath, goCode, new UTF8Encoding(false));
                 Console.WriteLine($"Transpilação concluída com sucesso: {outputPath}");
             }
             else

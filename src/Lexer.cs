@@ -163,15 +163,31 @@ public class Lexer
         var sb = new StringBuilder();
         bool isFloat = false;
 
-        while (char.IsDigit(Current))
+        while (char.IsAsciiDigit(Current))
             sb.Append(Advance());
 
-        if (Current == '.' && char.IsDigit(Peek()))
+        if (Current == '.' && char.IsAsciiDigit(Peek()))
         {
             isFloat = true;
             sb.Append(Advance());
-            while (char.IsDigit(Current))
+            while (char.IsAsciiDigit(Current))
                 sb.Append(Advance());
+        }
+
+        if (Current is 'e' or 'E')
+        {
+            isFloat = true;
+            sb.Append(Advance());
+            if (Current is '+' or '-') sb.Append(Advance());
+            if (!char.IsAsciiDigit(Current))
+                throw new LexicalException($"Expoente inválido na linha {startLine}, coluna {startCol}");
+            while (char.IsAsciiDigit(Current)) sb.Append(Advance());
+        }
+
+        if (Current is 'f' or 'F' or 'd' or 'D')
+        {
+            isFloat = true;
+            sb.Append(Advance());
         }
 
         var type = isFloat ? TokenType.FloatLit : TokenType.IntLit;
@@ -212,7 +228,7 @@ public class Lexer
             {
                 tokens.Add(ReadString());
             }
-            else if (char.IsDigit(ch))
+            else if (char.IsAsciiDigit(ch) || (ch == '.' && char.IsAsciiDigit(Peek())))
             {
                 tokens.Add(ReadNumber());
             }
